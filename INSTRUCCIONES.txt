@@ -1,0 +1,50 @@
+CORRECCION: error 500 en /herramientas/buscar y verificacion adaptada a memoria
+===============================================================================
+
+Problema 1 — HTTP 500 en el endpoint de tool search (BUG REAL)
+--------------------------------------------------------------
+Los eventos de traza referencian un caso mediante clave foranea. Los endpoints
+de catalogo y de busqueda de herramientas creaban un tracer con un identificador
+ficticio ("TOOLSEARCH", "CATALOG") que no corresponde a ningun caso real.
+
+SQLite no valida claves foraneas por defecto, de modo que en local pasaba
+inadvertido; PostgreSQL si las valida y rechazaba la insercion, devolviendo 500.
+
+Solucion: se anade NullTracer, un tracer inerte para operaciones que ocurren
+fuera del ciclo de vida de un reclamo y por tanto no tienen caso al cual
+asociarse. Los endpoints de catalogo y busqueda ahora lo usan.
+
+Problema 2 — Cuatro verificaciones fallaban en el escenario 1 (NO ERA UN BUG)
+------------------------------------------------------------------------------
+El cliente CUST-001 acumulaba seis reclamos previos. El sistema lo identifico
+como reincidente, redujo la confianza a 0.65 y, al caer por debajo del umbral,
+activo la revision humana pese a tratarse de un monto bajo.
+
+Es exactamente el comportamiento buscado: la memoria de largo plazo influye en
+las decisiones. El script era el que estaba mal escrito, al asumir un unico
+desenlace valido para ese escenario.
+
+Solucion: la verificacion detecta la reincidencia, informa que la memoria altero
+el desenlace, comprueba que no se ejecuto ningun pago sin autorizacion, aprueba
+el caso desde la cola y continua. Ambas ramas -cliente nuevo y reincidente-
+reportan 41/41.
+
+Archivos incluidos
+------------------
+    app/core/tracing.py    NullTracer
+    app/api/routes.py      endpoints de catalogo y busqueda sin traza
+    scripts/verificar.py   escenario 1 adaptado al efecto de la memoria
+
+Como aplicarlo
+--------------
+    cp -r app scripts /ruta/a/reclamos-pro/
+
+    cd /ruta/a/reclamos-pro
+    az acr build --registry acrreclamoscco2026 --image reclamos:v1 .
+    az containerapp update --name sistema-reclamos --resource-group rg-reclamos-reto \
+      --image acrreclamoscco2026.azurecr.io/reclamos:v1 --revision-suffix fix1
+
+Y verificar:
+
+    curl "https://sistema-reclamos.icysmoke-ac43f9fe.eastus.azurecontainerapps.io/api/herramientas/buscar?intencion=reembolso&rol=cliente"
+    python3.12 scripts/verificar.py https://sistema-reclamos.icysmoke-ac43f9fe.eastus.azurecontainerapps.io
